@@ -747,12 +747,17 @@ describe('CodexSessionRenderer', () => {
     )
     expect(firstTaskIndex).toBeGreaterThanOrEqual(0)
     expect(contextBlockIndex).toBe(-1)
-    expect(firstTextIndex).toBeGreaterThan(firstTaskIndex)
+    expect(firstTextIndex).toBe(-1)
     expect(thinkingBlockText(calls)).toBe('')
 
     await renderer.event(sessionId, { type: 'turn.completed', result: 'Done.' })
 
     expect(streamedMarkdown()).toContain('Done.')
+    const terminalChunks = calls.flatMap(call => call.params.chunks ?? [])
+    const terminalTextIndex = terminalChunks.findIndex(
+      chunk => chunk.type === 'markdown_text' && String(chunk.text).includes('Done.')
+    )
+    expect(terminalTextIndex).toBeGreaterThan(firstTaskIndex)
     expect(calls.some(call => call.method === 'chat.update')).toBe(false)
     const stop = calls.find(call => call.method === 'chat.stopStream')
     expect(stopStreamFallbackText(stop?.params).trim()).toBe('')
@@ -1359,7 +1364,7 @@ describe('CodexSessionRenderer', () => {
     expect(countOccurrences(visible, closingPhrase)).toBe(1)
   })
 
-  it('concatenates two final_answer agentMessages in the same turn exactly once each', async () => {
+  it('uses the latest final_answer agentMessage when Codex emits multiple candidates', async () => {
     const calls: Array<{ method: string; params: any }> = []
     const client = makeFakeSlackClient(calls)
     const { sessionId } = await new AgentSessionRenderer(client as any).open({
@@ -1386,11 +1391,47 @@ describe('CodexSessionRenderer', () => {
         item: { id, type: 'agentMessage', phase: 'final_answer', text: `Half ${id}.` }
       })
     }
-    await renderer.event(sessionId, { type: 'turn.done', result: 'Half msg-a.Half msg-b.' })
+    await renderer.event(sessionId, { type: 'turn.done', result: 'Half msg-b.' })
 
     const visible = visibleMarkdown(calls)
-    expect(countOccurrences(visible, 'Half msg-a.')).toBe(1)
+    expect(countOccurrences(visible, 'Half msg-a.')).toBe(0)
     expect(countOccurrences(visible, 'Half msg-b.')).toBe(1)
+  })
+
+  it('uses terminal result text over buffered final_answer candidates', async () => {
+    const calls: Array<{ method: string; params: any }> = []
+    const client = makeFakeSlackClient(calls)
+    const { sessionId } = await new AgentSessionRenderer(client as any).open({
+      channel: 'C123',
+      parentTs: '1778866921.505479',
+      recipientTeamId: 'T123',
+      recipientUserId: 'U123',
+      title: 'Centaur execution'
+    })
+    const renderer = new CodexSessionRenderer(client as any)
+
+    await renderer.event(sessionId, {
+      type: 'item.started',
+      item: { id: 'msg-a', type: 'agentMessage', phase: 'final_answer' }
+    })
+    await renderer.event(sessionId, {
+      type: 'item.completed',
+      item: { id: 'msg-a', type: 'agentMessage', phase: 'final_answer', text: 'Candidate A.' }
+    })
+    await renderer.event(sessionId, {
+      type: 'item.started',
+      item: { id: 'msg-b', type: 'agentMessage', phase: 'final_answer' }
+    })
+    await renderer.event(sessionId, {
+      type: 'item.completed',
+      item: { id: 'msg-b', type: 'agentMessage', phase: 'final_answer', text: 'Candidate B.' }
+    })
+    await renderer.event(sessionId, { type: 'turn.done', result: 'Winner.' })
+
+    const visible = visibleMarkdown(calls)
+    expect(visible).toContain('Winner.')
+    expect(visible).not.toContain('Candidate A.')
+    expect(visible).not.toContain('Candidate B.')
   })
 
   it('ignores deltas that arrive after the same item has already been completed', async () => {

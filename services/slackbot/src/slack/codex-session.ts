@@ -41,6 +41,7 @@ type CodexSessionState = {
   streamedCommentaryText: string
   streamedAnswerText: string
   deliveredAnswerChars: number
+  terminalAnswerReady: boolean
   agentMessagePhase: AgentMessagePhase | null
   agentMessagePhaseByItemId: Map<string, AgentMessagePhase>
   planText: string
@@ -217,12 +218,14 @@ export class CodexSessionRenderer {
     if (isTerminalTurnEvent(event)) {
       const resultText = terminalResultText(event)
       const willClose = Boolean(resultText || event?.type !== 'result')
+      state.terminalAnswerReady = true
       logCodexTerminalEventReceived(agentSessionId, event, state, {
         resultText,
         willClose
       })
-      if (resultText && !state.answerText.trim()) {
-        state.harnessAnswerText += resultText
+      if (resultText && state.answerText.trim() !== resultText) {
+        state.answerByItemId.clear()
+        state.harnessAnswerText = resultText
         recomposeBuffers(state)
         await this.publishPendingAssistantText(agentSessionId, state, { force: true })
       }
@@ -300,7 +303,9 @@ export class CodexSessionRenderer {
     const graceExpired =
       state.firstBufferedTextAt !== null &&
       Date.now() - state.firstBufferedTextAt >= PRE_STREAM_GRACE_MS
-    const canStream = hasPlan || opts.force || graceExpired
+    const hasBufferedCodexAnswer = state.answerByItemId.size > 0
+    const canStreamAnswer = !hasBufferedCodexAnswer || state.terminalAnswerReady || opts.force
+    const canStream = canStreamAnswer && (hasPlan || opts.force || graceExpired)
     if (!canStream) return
 
     if (state.commentaryText.length > state.streamedCommentaryText.length) return
@@ -365,6 +370,7 @@ function getState(agentSessionId: string): CodexSessionState {
       streamedCommentaryText: '',
       streamedAnswerText: '',
       deliveredAnswerChars: 0,
+      terminalAnswerReady: false,
       agentMessagePhase: null,
       agentMessagePhaseByItemId: new Map(),
       planText: '',
@@ -574,13 +580,19 @@ function applyAgentMessageUpdate(
 }
 
 function recomposeBuffers(state: CodexSessionState): void {
-  state.answerText = compose(state.answerByItemId, state.harnessAnswerText)
+  state.answerText = composeLatest(state.answerByItemId, state.harnessAnswerText)
   state.commentaryText = compose(state.commentaryByItemId, state.harnessCommentaryText)
 }
 
 function compose(byItemId: Map<string, string>, trailing: string): string {
   let out = ''
   for (const value of byItemId.values()) out += value
+  return trailing ? out + trailing : out
+}
+
+function composeLatest(byItemId: Map<string, string>, trailing: string): string {
+  let out = ''
+  for (const value of byItemId.values()) out = value
   return trailing ? out + trailing : out
 }
 
